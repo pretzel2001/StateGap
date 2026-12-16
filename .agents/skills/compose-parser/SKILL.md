@@ -5,8 +5,7 @@ description: Rules for parsing Docker Compose YAML and resolving supported v0.1 
 
 # Compose Parser & Resolver
 
-- Support a single explicit `-f/--file <PATH>` or default discovery (`compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml` in the current directory).
-- Do not silently merge multiple Compose files in v0.1.
+- Support repeated `-f/--file <PATH>` (merged in order, later wins) or default discovery (`compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml` in the current directory).
 - Supported top-level `configs` forms:
   - `file: <path>` (resolved relative to the Compose file's parent directory; reject `..` traversal outside project root if unsafe, and canonicalize cleanly).
   - `content: <string>` (inline UTF-8 content).

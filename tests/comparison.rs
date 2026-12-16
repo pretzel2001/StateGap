@@ -2,10 +2,12 @@ use std::path::PathBuf;
 
 use assert_cmd::Command;
 use predicates::prelude::*;
+use stategap::cli::FailOnPolicy;
 use stategap::compare::{
-    evaluate_runtime_result, sha256_hex, unsupported_finding, FindingStatus, InspectionReport,
+    compute_line_diff, evaluate_runtime_result, sha256_hex, unavailable_container_finding,
+    unsupported_finding, FindingStatus, InspectionReport,
 };
-use stategap::docker::{extract_file_from_tar, RuntimeReadOutcome};
+use stategap::docker::{extract_file_from_tar, resolve_container_symlink, RuntimeReadOutcome};
 use stategap::output::{render_json, render_terminal_with_color};
 use tar::{Builder, EntryType, Header};
 use tempfile::TempDir;
@@ -254,4 +256,35 @@ fn sample_report_fixture_deserializes() {
     let parsed: InspectionReport = serde_json::from_str(&raw).unwrap();
     assert_eq!(parsed.summary.matches, 1);
     assert_eq!(parsed.exit_code(), 0);
+}
+
+#[test]
+fn diff_is_unified_and_escapes_control_characters() {
+    let diff = compute_line_diff(b"a\nnew\nc\n", b"a\n\x1b[2Jold\r\nc\n");
+    assert!(diff.contains("--- observed"), "{diff}");
+    assert!(diff.contains("-\\u{1b}[2Jold\\r"), "{diff}");
+    assert!(diff.contains("+new"), "{diff}");
+    assert!(!diff.contains('\x1b'));
+}
+
+#[test]
+fn fail_on_unavailable_changes_only_the_exit_code_for_unavailable() {
+    let finding =
+        unavailable_container_finding("p", "s", None, None, "file:a", "/a", None, "x".into(), None);
+    let report = InspectionReport::new("p".into(), "c".into(), vec![finding]);
+    assert_eq!(report.exit_code_with_policy(FailOnPolicy::Drift), 0);
+    assert_eq!(report.exit_code_with_policy(FailOnPolicy::Unavailable), 1);
+}
+
+#[test]
+fn resolves_container_symlinks() {
+    assert_eq!(
+        resolve_container_symlink("/etc/app/c.json", "v2/c.json"),
+        "/etc/app/v2/c.json"
+    );
+    assert_eq!(
+        resolve_container_symlink("/etc/app/c.json", "../c.json"),
+        "/etc/c.json"
+    );
+    assert_eq!(resolve_container_symlink("/c", "/opt/./c"), "/opt/c");
 }

@@ -51,6 +51,10 @@ Or point to a specific file / project:
 stategap inspect -f path/to/compose.yaml
 stategap inspect -p my_project --json
 stategap inspect --no-color
+stategap inspect -f compose.yaml -f compose.override.yaml   # later files win
+stategap inspect --diff                  # unified diff on drift; PRINTS FILE CONTENTS
+stategap inspect --fail-on unavailable   # also exit 1 for stopped/absent containers
+stategap inspect --watch 5               # re-check every 5 seconds until Ctrl+C
 ```
 
 ### Try it with the included test fixture
@@ -70,10 +74,10 @@ docker compose -f tests/fixtures/compose/basic-compose.yaml down
 | `MATCH` | Source and container bytes are identical (SHA-256) |
 | `DRIFT` | Both sides were read and the bytes differ |
 | `MISSING` | Container is running, but the target path does not exist |
-| `UNAVAILABLE` | Container is missing/stopped, or the target couldn't be read (e.g. symlink/permission error) |
-| `UNSUPPORTED` | Config uses a form outside v0.1 scope (`external: true`, `environment:`, etc.) |
+| `UNAVAILABLE` | Container is missing/stopped, or the target couldn't be read (e.g. permission error, or more than 4 symlink hops) |
+| `UNSUPPORTED` | Config uses a form outside the supported scope (`external: true`, `environment:`, etc.) |
 
-Exit codes: `0` (no drift/missing), `1` (drift or missing found), `2` (CLI or Compose parse/source error), `3` (Docker unavailable/API error).
+Exit codes: `0` (no drift/missing), `1` (drift or missing found, or unavailable with `--fail-on unavailable`), `2` (CLI or Compose parse/source error), `3` (Docker unavailable/API error).
 
 ## More Examples
 
@@ -104,12 +108,12 @@ Exit codes: `0` (no drift/missing), `1` (drift or missing found), `2` (CLI or Co
 
 </details>
 
-## Scope & Limitations (v0.1)
+## Scope & Limitations (v0.2)
 
 - Read-only: never modifies, restarts, or execs into containers.
-- Never prints raw config contents (only SHA-256 hashes).
+- Never prints raw config contents (only SHA-256 hashes) unless you pass `--diff`.
 - Supports top-level `configs` with `file:` or inline `content:` and service-level short/long `configs` references.
-- Secrets, environment variables, bind mounts/volumes, multi-file `-f` merging, and Swarm/remote contexts are out of scope for v0.1.
+- Secrets, environment variables, bind mounts/volumes, and Swarm/remote contexts are out of scope.
 
 ## Development
 

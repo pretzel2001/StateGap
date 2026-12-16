@@ -61,6 +61,21 @@ pub fn discover_compose_file(
     Err(StateGapError::NoComposeFileDiscovered(cwd.to_path_buf()))
 }
 
+/// Discovers one or more Compose files from `-f` flags or default filenames in `cwd`.
+pub fn discover_compose_files(
+    explicit: &[PathBuf],
+    cwd: &Path,
+) -> Result<Vec<PathBuf>, StateGapError> {
+    if explicit.is_empty() {
+        return Ok(vec![discover_compose_file(None, cwd)?]);
+    }
+    let mut paths = Vec::with_capacity(explicit.len());
+    for path in explicit {
+        paths.push(discover_compose_file(Some(path), cwd)?);
+    }
+    Ok(paths)
+}
+
 /// Derives the Docker Compose project name using CLI override, `name:` field, or directory name.
 pub fn derive_project_name(
     cli_override: Option<&str>,

@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::error::StateGapError;
 
-/// Subset of a Docker Compose YAML document needed for v0.1 config inspection.
+/// Subset of a Docker Compose YAML document needed for config inspection.
 #[derive(Debug, Clone, Deserialize, Default, PartialEq)]
 pub struct ComposeDocument {
     #[serde(default)]
@@ -83,4 +83,45 @@ pub fn parse_compose_file(path: &Path) -> Result<ComposeDocument, StateGapError>
         source,
     })?;
     parse_compose_str(&raw, path)
+}
+
+/// Merges multiple parsed `ComposeDocument`s in order, where later documents override earlier ones.
+pub fn merge_compose_documents(docs: Vec<ComposeDocument>) -> ComposeDocument {
+    let mut merged = ComposeDocument::default();
+
+    for doc in docs {
+        if doc.name.is_some() {
+            merged.name = doc.name;
+        }
+        for (cfg_name, cfg_spec) in doc.configs {
+            merged.configs.insert(cfg_name, cfg_spec);
+        }
+        for (svc_name, svc_spec) in doc.services {
+            let entry = merged.services.entry(svc_name).or_default();
+            for cfg_ref in svc_spec.configs {
+                let target_key = ref_target_key(&cfg_ref);
+                if let Some(pos) = entry
+                    .configs
+                    .iter()
+                    .position(|existing| ref_target_key(existing) == target_key)
+                {
+                    entry.configs[pos] = cfg_ref;
+                } else {
+                    entry.configs.push(cfg_ref);
+                }
+            }
+        }
+    }
+
+    merged
+}
+
+fn ref_target_key(cfg_ref: &ServiceConfigRef) -> String {
+    match cfg_ref {
+        ServiceConfigRef::Short(name) => format!("/{name}"),
+        ServiceConfigRef::Long(long) => long
+            .target
+            .clone()
+            .unwrap_or_else(|| format!("/{}", long.source)),
+    }
 }

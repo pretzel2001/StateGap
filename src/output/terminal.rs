@@ -5,7 +5,7 @@ use anstyle::{AnsiColor, Color, Style};
 use crate::compare::{FindingStatus, InspectionReport};
 
 /// Renders an `InspectionReport` for human-readable terminal output.
-/// Never prints raw configuration contents.
+/// Never prints raw configuration contents unless opt-in `--diff` populated `finding.diff`.
 pub fn render_terminal(report: &InspectionReport, no_color: bool) -> String {
     let use_color = !no_color && std::io::stdout().is_terminal();
     render_terminal_with_color(report, use_color)
@@ -58,6 +58,12 @@ pub fn render_terminal_with_color(report: &InspectionReport, use_color: bool) ->
         }
 
         out.push_str(&format!("  {}\n", finding.message));
+        if let Some(diff) = &finding.diff {
+            out.push_str(&format!("  {dim}diff:{dim:#}\n"));
+            for line in diff.lines() {
+                out.push_str(&format!("    {line}\n"));
+            }
+        }
         if let Some(guidance) = &finding.guidance {
             out.push_str(&format!("  {dim}next:{dim:#} {guidance}\n"));
         }

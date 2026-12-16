@@ -6,7 +6,7 @@ description: Rules for SHA-256 fingerprinting, byte-exact comparison, and findin
 # Drift Comparison
 
 - Compute exact SHA-256 digests of raw bytes without whitespace or line-ending normalization.
-- Never include raw configuration bytes in `Finding`, terminal output, or JSON output.
+- Never include raw configuration bytes in terminal or JSON output, except the opt-in terminal-only `--diff`.
 - Statuses:
   - `match`: both source and runtime bytes were read and are identical.
   - `drift`: both source and runtime bytes were read and differ.

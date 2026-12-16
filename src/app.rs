@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::cli::{Commands, InspectArgs};
 use crate::compare::{
-    evaluate_runtime_result, sha256_hex, unavailable_container_finding, unsupported_finding,
-    Finding, InspectionReport,
+    evaluate_runtime_result_with_diff, sha256_hex, unavailable_container_finding,
+    unsupported_finding, Finding, InspectionReport,
 };
 use crate::compose::{
-    derive_project_name, discover_compose_file, load_expected_bytes, parse_compose_file,
-    resolve_expectations, ExpectedSource,
+    derive_project_name, discover_compose_files, load_expected_bytes, merge_compose_documents,
+    parse_compose_file, resolve_expectations, ExpectedSource,
 };
 use crate::docker::{connect_local_docker, discover_service_containers, read_container_file};
 use crate::error::StateGapError;
@@ -17,19 +18,38 @@ use crate::output::{render_json, render_terminal};
 /// Runs the requested CLI command and returns the process exit code.
 pub async fn run(command: Commands) -> Result<i32, StateGapError> {
     match command {
-        Commands::Inspect(args) => run_inspect(args).await,
+        Commands::Inspect(args) => {
+            let code = run_inspect(&args).await?;
+            let Some(secs) = args.watch else {
+                return Ok(code);
+            };
+            // Runs until interrupted; a half-saved Compose file must not end the watch.
+            loop {
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                if let Err(err) = run_inspect(&args).await {
+                    eprintln!("error: {err}");
+                }
+            }
+        }
     }
 }
 
-async fn run_inspect(args: InspectArgs) -> Result<i32, StateGapError> {
+async fn run_inspect(args: &InspectArgs) -> Result<i32, StateGapError> {
     let cwd = std::env::current_dir().map_err(|err| StateGapError::ComposeReadError {
         path: Path::new(".").to_path_buf(),
         source: err,
     })?;
 
-    let compose_path = discover_compose_file(args.file.as_deref(), &cwd)?;
-    let compose_dir = compose_path.parent().unwrap_or_else(|| Path::new("."));
-    let doc = parse_compose_file(&compose_path)?;
+    let compose_paths = discover_compose_files(&args.file, &cwd)?;
+    let primary_path = &compose_paths[0];
+    let compose_dir = primary_path.parent().unwrap_or_else(|| Path::new("."));
+
+    let mut docs = Vec::with_capacity(compose_paths.len());
+    for path in &compose_paths {
+        docs.push(parse_compose_file(path)?);
+    }
+    let doc = merge_compose_documents(docs);
+
     let project = derive_project_name(args.project.as_deref(), doc.name.as_deref(), compose_dir);
     let expectations = resolve_expectations(&doc, compose_dir);
 
@@ -126,7 +146,7 @@ async fn run_inspect(args: InspectArgs) -> Result<i32, StateGapError> {
             }
 
             let outcome = read_container_file(&docker, &container.id, &exp.target_path).await;
-            findings.push(evaluate_runtime_result(
+            findings.push(evaluate_runtime_result_with_diff(
                 &project,
                 &exp.service,
                 &container.id,
@@ -135,11 +155,18 @@ async fn run_inspect(args: InspectArgs) -> Result<i32, StateGapError> {
                 &exp.target_path,
                 &expected_bytes,
                 outcome,
+                args.diff,
             ));
         }
     }
 
-    let report = InspectionReport::new(project, compose_path.display().to_string(), findings);
+    let compose_display = compose_paths
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let report = InspectionReport::new(project, compose_display, findings);
 
     if args.json {
         let json = render_json(&report).map_err(|err| {
@@ -151,5 +178,5 @@ async fn run_inspect(args: InspectArgs) -> Result<i32, StateGapError> {
         print!("{text}");
     }
 
-    Ok(report.exit_code())
+    Ok(report.exit_code_with_policy(args.fail_on))
 }

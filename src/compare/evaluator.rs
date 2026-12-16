@@ -2,7 +2,9 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use similar::TextDiff;
 
+use crate::cli::FailOnPolicy;
 use crate::docker::RuntimeReadOutcome;
 
 /// Classification of a single config-to-container inspection check.
@@ -43,6 +45,9 @@ pub struct Finding {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guidance: Option<String>,
+    /// Opt-in terminal-only diff; never serialized to JSON.
+    #[serde(skip)]
+    pub diff: Option<String>,
 }
 
 /// Aggregate counts across all findings in an inspection run.
@@ -95,14 +100,20 @@ impl InspectionReport {
         }
     }
 
-    /// Exit code policy:
+    /// Exit code policy (default `FailOnPolicy::Drift`):
     /// - `1` if one or more `drift` or `missing` findings exist
     /// - `0` otherwise
     pub fn exit_code(&self) -> i32 {
-        if self.summary.drift > 0 || self.summary.missing > 0 {
-            1
-        } else {
-            0
+        self.exit_code_with_policy(FailOnPolicy::Drift)
+    }
+
+    /// Exit code under the requested `FailOnPolicy`.
+    pub fn exit_code_with_policy(&self, policy: FailOnPolicy) -> i32 {
+        let has_drift_or_missing = self.summary.drift > 0 || self.summary.missing > 0;
+        let has_unavailable = self.summary.unavailable > 0;
+        match policy {
+            FailOnPolicy::Drift => i32::from(has_drift_or_missing),
+            FailOnPolicy::Unavailable => i32::from(has_drift_or_missing || has_unavailable),
         }
     }
 }
@@ -119,7 +130,35 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
-/// Evaluates expected source bytes against a runtime container read outcome.
+/// Computes the opt-in unified diff from observed (container) to expected (source) text.
+/// Control characters are escaped so file contents cannot drive the terminal.
+pub fn compute_line_diff(expected: &[u8], observed: &[u8]) -> String {
+    let (Ok(expected), Ok(observed)) =
+        (std::str::from_utf8(expected), std::str::from_utf8(observed))
+    else {
+        return format!(
+            "<binary content differs: expected {} bytes, observed {} bytes>",
+            expected.len(),
+            observed.len()
+        );
+    };
+
+    let diff = TextDiff::from_lines(observed, expected)
+        .unified_diff()
+        .header("observed", "expected")
+        .to_string();
+    let mut out = String::with_capacity(diff.len());
+    for c in diff.chars() {
+        if c.is_control() && c != '\n' && c != '\t' {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// Evaluates expected source bytes against a runtime container read outcome without diff output.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_runtime_result(
     project: &str,
@@ -130,6 +169,32 @@ pub fn evaluate_runtime_result(
     target: &str,
     expected_bytes: &[u8],
     outcome: RuntimeReadOutcome,
+) -> Finding {
+    evaluate_runtime_result_with_diff(
+        project,
+        service,
+        container_id,
+        container_name,
+        source,
+        target,
+        expected_bytes,
+        outcome,
+        false,
+    )
+}
+
+/// Evaluates expected source bytes against a runtime container read outcome, optionally computing diff.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_runtime_result_with_diff(
+    project: &str,
+    service: &str,
+    container_id: &str,
+    container_name: &str,
+    source: &str,
+    target: &str,
+    expected_bytes: &[u8],
+    outcome: RuntimeReadOutcome,
+    include_diff: bool,
 ) -> Finding {
     let expected_hash = sha256_hex(expected_bytes);
 
@@ -149,8 +214,14 @@ pub fn evaluate_runtime_result(
                     observed_sha256: Some(observed_hash),
                     message: "Runtime target bytes match the declared Compose source.".to_string(),
                     guidance: None,
+                    diff: None,
                 }
             } else {
+                let diff = if include_diff {
+                    Some(compute_line_diff(expected_bytes, &observed_bytes))
+                } else {
+                    None
+                };
                 Finding {
                     project: project.to_string(),
                     service: service.to_string(),
@@ -166,6 +237,7 @@ pub fn evaluate_runtime_result(
                     guidance: Some(format!(
                         "Recreate the '{service}' container (e.g. `docker compose up -d --force-recreate {service}`) to apply the updated config."
                     )),
+                    diff,
                 }
             }
         }
@@ -183,6 +255,7 @@ pub fn evaluate_runtime_result(
             guidance: Some(format!(
                 "Verify the config mount in Compose and recreate '{service}' (`docker compose up -d {service}`)."
             )),
+            diff: None,
         },
         RuntimeReadOutcome::Unavailable { reason } => Finding {
             project: project.to_string(),
@@ -198,11 +271,12 @@ pub fn evaluate_runtime_result(
             guidance: Some(
                 "Check container permissions or inspect the target path manually.".to_string(),
             ),
+            diff: None,
         },
     }
 }
 
-/// Creates an `Unsupported` finding for Compose declarations outside v0.1 scope.
+/// Creates an `Unsupported` finding for Compose declarations outside supported scope.
 pub fn unsupported_finding(
     project: &str,
     service: &str,
@@ -224,9 +298,9 @@ pub fn unsupported_finding(
         observed_sha256: None,
         message: reason.to_string(),
         guidance: Some(
-            "Only local `file:` and inline `content:` Compose configs are supported in v0.1."
-                .to_string(),
+            "Only local `file:` and inline `content:` Compose configs are supported.".to_string(),
         ),
+        diff: None,
     }
 }
 
@@ -255,5 +329,6 @@ pub fn unavailable_container_finding(
         observed_sha256: None,
         message,
         guidance,
+        diff: None,
     }
 }

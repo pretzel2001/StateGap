@@ -175,3 +175,15 @@ configs:
     assert!(matches!(err, StateGapError::SourceReadError { .. }));
     assert_eq!(err.exit_code(), 2);
 }
+
+#[test]
+fn later_compose_files_override_earlier_ones() {
+    let parse =
+        |y| stategap::compose::parse_compose_str(y, std::path::Path::new("c.yaml")).unwrap();
+    let merged = stategap::compose::merge_compose_documents(vec![
+        parse("services: {api: {configs: [{source: a, target: /x}, b]}}\nconfigs: {a: {content: one}}"),
+        parse("services: {api: {configs: [{source: c, target: /x}]}}\nconfigs: {a: {content: two}}"),
+    ]);
+    assert_eq!(merged.services["api"].configs.len(), 2);
+    assert_eq!(merged.configs["a"].content.as_deref(), Some("two"));
+}
