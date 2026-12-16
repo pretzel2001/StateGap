@@ -1,0 +1,155 @@
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::cli::{Commands, InspectArgs};
+use crate::compare::{
+    evaluate_runtime_result, sha256_hex, unavailable_container_finding, unsupported_finding,
+    Finding, InspectionReport,
+};
+use crate::compose::{
+    derive_project_name, discover_compose_file, load_expected_bytes, parse_compose_file,
+    resolve_expectations, ExpectedSource,
+};
+use crate::docker::{connect_local_docker, discover_service_containers, read_container_file};
+use crate::error::StateGapError;
+use crate::output::{render_json, render_terminal};
+
+/// Runs the requested CLI command and returns the process exit code.
+pub async fn run(command: Commands) -> Result<i32, StateGapError> {
+    match command {
+        Commands::Inspect(args) => run_inspect(args).await,
+    }
+}
+
+async fn run_inspect(args: InspectArgs) -> Result<i32, StateGapError> {
+    let cwd = std::env::current_dir().map_err(|err| StateGapError::ComposeReadError {
+        path: Path::new(".").to_path_buf(),
+        source: err,
+    })?;
+
+    let compose_path = discover_compose_file(args.file.as_deref(), &cwd)?;
+    let compose_dir = compose_path.parent().unwrap_or_else(|| Path::new("."));
+    let doc = parse_compose_file(&compose_path)?;
+    let project = derive_project_name(args.project.as_deref(), doc.name.as_deref(), compose_dir);
+    let expectations = resolve_expectations(&doc, compose_dir);
+
+    let docker = connect_local_docker().await?;
+
+    let mut container_cache = HashMap::new();
+    let mut findings: Vec<Finding> = Vec::new();
+
+    for exp in &expectations {
+        if !container_cache.contains_key(&exp.service) {
+            let containers = discover_service_containers(&docker, &project, &exp.service).await?;
+            container_cache.insert(exp.service.clone(), containers);
+        }
+
+        let containers = &container_cache[&exp.service];
+        let display_source = match &exp.source {
+            ExpectedSource::File { display_source, .. }
+            | ExpectedSource::Inline { display_source, .. }
+            | ExpectedSource::Unsupported { display_source, .. } => display_source.as_str(),
+        };
+
+        if let ExpectedSource::Unsupported { reason, .. } = &exp.source {
+            if containers.is_empty() {
+                findings.push(unsupported_finding(
+                    &project,
+                    &exp.service,
+                    None,
+                    None,
+                    display_source,
+                    &exp.target_path,
+                    reason,
+                ));
+            } else {
+                for container in containers {
+                    findings.push(unsupported_finding(
+                        &project,
+                        &exp.service,
+                        Some(&container.id),
+                        Some(&container.name),
+                        display_source,
+                        &exp.target_path,
+                        reason,
+                    ));
+                }
+            }
+            continue;
+        }
+
+        let expected_bytes =
+            load_expected_bytes(&exp.source)?.expect("supported source must yield expected bytes");
+        let expected_hash = sha256_hex(&expected_bytes);
+
+        if containers.is_empty() {
+            findings.push(unavailable_container_finding(
+                &project,
+                &exp.service,
+                None,
+                None,
+                display_source,
+                &exp.target_path,
+                Some(expected_hash),
+                format!(
+                    "No containers found for service '{}' in Compose project '{}'.",
+                    exp.service, project
+                ),
+                Some(format!(
+                    "Start the service (`docker compose up -d {}`) and re-run `stategap inspect`.",
+                    exp.service
+                )),
+            ));
+            continue;
+        }
+
+        for container in containers {
+            if !container.is_running() {
+                findings.push(unavailable_container_finding(
+                    &project,
+                    &exp.service,
+                    Some(&container.id),
+                    Some(&container.name),
+                    display_source,
+                    &exp.target_path,
+                    Some(expected_hash.clone()),
+                    format!(
+                        "Container '{}' is in state '{}' (not running); runtime target cannot be inspected.",
+                        container.name, container.state
+                    ),
+                    Some(format!(
+                        "Start the service (`docker compose up -d {}`) to inspect its runtime files.",
+                        exp.service
+                    )),
+                ));
+                continue;
+            }
+
+            let outcome = read_container_file(&docker, &container.id, &exp.target_path).await;
+            findings.push(evaluate_runtime_result(
+                &project,
+                &exp.service,
+                &container.id,
+                &container.name,
+                display_source,
+                &exp.target_path,
+                &expected_bytes,
+                outcome,
+            ));
+        }
+    }
+
+    let report = InspectionReport::new(project, compose_path.display().to_string(), findings);
+
+    if args.json {
+        let json = render_json(&report).map_err(|err| {
+            StateGapError::DockerApiError(format!("JSON serialization failed: {err}"))
+        })?;
+        println!("{json}");
+    } else {
+        let text = render_terminal(&report, args.no_color);
+        print!("{text}");
+    }
+
+    Ok(report.exit_code())
+}

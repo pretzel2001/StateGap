@@ -1,0 +1,259 @@
+use std::fmt::Write as _;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::docker::RuntimeReadOutcome;
+
+/// Classification of a single config-to-container inspection check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingStatus {
+    Match,
+    Drift,
+    Missing,
+    Unavailable,
+    Unsupported,
+}
+
+impl FindingStatus {
+    pub fn as_label(self) -> &'static str {
+        match self {
+            Self::Match => "MATCH",
+            Self::Drift => "DRIFT",
+            Self::Missing => "MISSING",
+            Self::Unavailable => "UNAVAILABLE",
+            Self::Unsupported => "UNSUPPORTED",
+        }
+    }
+}
+
+/// Structured inspection finding for one service/container/config target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    pub project: String,
+    pub service: String,
+    pub container_id: Option<String>,
+    pub container_name: Option<String>,
+    pub source: String,
+    pub target: String,
+    pub status: FindingStatus,
+    pub expected_sha256: Option<String>,
+    pub observed_sha256: Option<String>,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<String>,
+}
+
+/// Aggregate counts across all findings in an inspection run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectionSummary {
+    pub total: usize,
+    pub matches: usize,
+    pub drift: usize,
+    pub missing: usize,
+    pub unavailable: usize,
+    pub unsupported: usize,
+}
+
+impl InspectionSummary {
+    pub fn from_findings(findings: &[Finding]) -> Self {
+        let mut summary = Self {
+            total: findings.len(),
+            ..Default::default()
+        };
+        for finding in findings {
+            match finding.status {
+                FindingStatus::Match => summary.matches += 1,
+                FindingStatus::Drift => summary.drift += 1,
+                FindingStatus::Missing => summary.missing += 1,
+                FindingStatus::Unavailable => summary.unavailable += 1,
+                FindingStatus::Unsupported => summary.unsupported += 1,
+            }
+        }
+        summary
+    }
+}
+
+/// Complete inspection report emitted to terminal or JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectionReport {
+    pub project: String,
+    pub compose_file: String,
+    pub findings: Vec<Finding>,
+    pub summary: InspectionSummary,
+}
+
+impl InspectionReport {
+    pub fn new(project: String, compose_file: String, findings: Vec<Finding>) -> Self {
+        let summary = InspectionSummary::from_findings(&findings);
+        Self {
+            project,
+            compose_file,
+            findings,
+            summary,
+        }
+    }
+
+    /// Exit code policy:
+    /// - `1` if one or more `drift` or `missing` findings exist
+    /// - `0` otherwise
+    pub fn exit_code(&self) -> i32 {
+        if self.summary.drift > 0 || self.summary.missing > 0 {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+/// Computes lowercase hex SHA-256 digest of raw bytes without normalization.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Evaluates expected source bytes against a runtime container read outcome.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_runtime_result(
+    project: &str,
+    service: &str,
+    container_id: &str,
+    container_name: &str,
+    source: &str,
+    target: &str,
+    expected_bytes: &[u8],
+    outcome: RuntimeReadOutcome,
+) -> Finding {
+    let expected_hash = sha256_hex(expected_bytes);
+
+    match outcome {
+        RuntimeReadOutcome::Found(observed_bytes) => {
+            let observed_hash = sha256_hex(&observed_bytes);
+            if expected_bytes == observed_bytes.as_slice() {
+                Finding {
+                    project: project.to_string(),
+                    service: service.to_string(),
+                    container_id: Some(container_id.to_string()),
+                    container_name: Some(container_name.to_string()),
+                    source: source.to_string(),
+                    target: target.to_string(),
+                    status: FindingStatus::Match,
+                    expected_sha256: Some(expected_hash),
+                    observed_sha256: Some(observed_hash),
+                    message: "Runtime target bytes match the declared Compose source.".to_string(),
+                    guidance: None,
+                }
+            } else {
+                Finding {
+                    project: project.to_string(),
+                    service: service.to_string(),
+                    container_id: Some(container_id.to_string()),
+                    container_name: Some(container_name.to_string()),
+                    source: source.to_string(),
+                    target: target.to_string(),
+                    status: FindingStatus::Drift,
+                    expected_sha256: Some(expected_hash),
+                    observed_sha256: Some(observed_hash),
+                    message: "Runtime target bytes differ from the declared Compose source."
+                        .to_string(),
+                    guidance: Some(format!(
+                        "Recreate the '{service}' container (e.g. `docker compose up -d --force-recreate {service}`) to apply the updated config."
+                    )),
+                }
+            }
+        }
+        RuntimeReadOutcome::Missing => Finding {
+            project: project.to_string(),
+            service: service.to_string(),
+            container_id: Some(container_id.to_string()),
+            container_name: Some(container_name.to_string()),
+            source: source.to_string(),
+            target: target.to_string(),
+            status: FindingStatus::Missing,
+            expected_sha256: Some(expected_hash),
+            observed_sha256: None,
+            message: format!("Expected target '{target}' does not exist inside the container."),
+            guidance: Some(format!(
+                "Verify the config mount in Compose and recreate '{service}' (`docker compose up -d {service}`)."
+            )),
+        },
+        RuntimeReadOutcome::Unavailable { reason } => Finding {
+            project: project.to_string(),
+            service: service.to_string(),
+            container_id: Some(container_id.to_string()),
+            container_name: Some(container_name.to_string()),
+            source: source.to_string(),
+            target: target.to_string(),
+            status: FindingStatus::Unavailable,
+            expected_sha256: Some(expected_hash),
+            observed_sha256: None,
+            message: reason,
+            guidance: Some(
+                "Check container permissions or inspect the target path manually.".to_string(),
+            ),
+        },
+    }
+}
+
+/// Creates an `Unsupported` finding for Compose declarations outside v0.1 scope.
+pub fn unsupported_finding(
+    project: &str,
+    service: &str,
+    container_id: Option<&str>,
+    container_name: Option<&str>,
+    source: &str,
+    target: &str,
+    reason: &str,
+) -> Finding {
+    Finding {
+        project: project.to_string(),
+        service: service.to_string(),
+        container_id: container_id.map(ToString::to_string),
+        container_name: container_name.map(ToString::to_string),
+        source: source.to_string(),
+        target: target.to_string(),
+        status: FindingStatus::Unsupported,
+        expected_sha256: None,
+        observed_sha256: None,
+        message: reason.to_string(),
+        guidance: Some(
+            "Only local `file:` and inline `content:` Compose configs are supported in v0.1."
+                .to_string(),
+        ),
+    }
+}
+
+/// Creates an `Unavailable` finding when a container is missing or not running.
+#[allow(clippy::too_many_arguments)]
+pub fn unavailable_container_finding(
+    project: &str,
+    service: &str,
+    container_id: Option<&str>,
+    container_name: Option<&str>,
+    source: &str,
+    target: &str,
+    expected_sha256: Option<String>,
+    message: String,
+    guidance: Option<String>,
+) -> Finding {
+    Finding {
+        project: project.to_string(),
+        service: service.to_string(),
+        container_id: container_id.map(ToString::to_string),
+        container_name: container_name.map(ToString::to_string),
+        source: source.to_string(),
+        target: target.to_string(),
+        status: FindingStatus::Unavailable,
+        expected_sha256,
+        observed_sha256: None,
+        message,
+        guidance,
+    }
+}

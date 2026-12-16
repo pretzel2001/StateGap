@@ -1,0 +1,26 @@
+{
+  "project": "stategap-fixture",
+  "compose_file": "compose.yaml",
+  "findings": [
+    {
+      "project": "stategap-fixture",
+      "service": "api",
+      "container_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "container_name": "stategap-fixture-api-1",
+      "source": "file:./app.json",
+      "target": "/etc/app/config.json",
+      "status": "match",
+      "expected_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "observed_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "message": "Runtime target bytes match the declared Compose source."
+    }
+  ],
+  "summary": {
+    "total": 1,
+    "matches": 1,
+    "drift": 0,
+    "missing": 0,
+    "unavailable": 0,
+    "unsupported": 0
+  }
+}

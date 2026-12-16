@@ -1,0 +1,16 @@
+name: stategap-fixture
+
+services:
+  api:
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    configs:
+      - source: app_config
+        target: /etc/app/config.json
+      - inline_banner
+
+configs:
+  app_config:
+    file: ./app.json
+  inline_banner:
+    content: "hello from inline config\n"

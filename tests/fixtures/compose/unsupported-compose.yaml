@@ -1,0 +1,15 @@
+name: stategap-unsupported
+
+services:
+  worker:
+    image: alpine:3.20
+    configs:
+      - ext_cfg
+      - env_cfg
+      - undeclared_cfg
+
+configs:
+  ext_cfg:
+    external: true
+  env_cfg:
+    environment: WORKER_CFG

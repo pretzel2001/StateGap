@@ -1,0 +1,4 @@
+{
+  "feature_flag": true,
+  "max_retries": 3
+}
