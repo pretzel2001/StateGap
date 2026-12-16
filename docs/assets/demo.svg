@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="390" viewBox="0 0 820 390" role="img" aria-label="stategap inspect terminal output">
+  <rect width="820" height="390" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <rect width="820" height="34" rx="10" fill="#161b22"/>
+  <rect y="24" width="820" height="10" fill="#161b22"/>
+  <circle cx="20" cy="17" r="6" fill="#ff5f56"/>
+  <circle cx="40" cy="17" r="6" fill="#ffbd2e"/>
+  <circle cx="60" cy="17" r="6" fill="#27c93f"/>
+  <text x="410" y="21" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">PowerShell — stategap</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13">
+    <text x="20" y="64" fill="#8b949e">PS C:\Users\itspr\source\repos\stategap&gt; <tspan fill="#e6edf3">stategap inspect -f tests\fixtures\compose\basic-compose.yaml</tspan></text>
+
+    <text x="20" y="96" fill="#e6edf3" font-weight="bold">StateGap Inspect</text>
+    <text x="155" y="96" fill="#8b949e">project=stategap-fixture  file=tests\fixtures\compose\basic-compose.yaml</text>
+
+    <text x="20" y="132" fill="#3fb950" font-weight="bold">[MATCH]</text>
+    <text x="84" y="132" fill="#e6edf3" font-weight="bold">api</text>
+    <text x="116" y="132" fill="#c9d1d9">[stategap-fixture-api-1 (2b5052d70f32)]  file:./app.json -&gt; /etc/app/config.json</text>
+    <text x="36" y="152" fill="#8b949e">sha256 expected=6722581aac9a69d2 observed=6722581aac9a69d2</text>
+    <text x="36" y="172" fill="#c9d1d9">Runtime target bytes match the declared Compose source.</text>
+
+    <text x="20" y="208" fill="#f85149" font-weight="bold">[DRIFT]</text>
+    <text x="84" y="208" fill="#e6edf3" font-weight="bold">api</text>
+    <text x="116" y="208" fill="#c9d1d9">[stategap-fixture-api-1 (2b5052d70f32)]  inline:inline_banner -&gt; /inline_banner</text>
+    <text x="36" y="228" fill="#8b949e">sha256 expected=9c4b18e30f92a71d observed=4500a6e9cbbc039a</text>
+    <text x="36" y="248" fill="#c9d1d9">Runtime target bytes differ from the declared Compose source.</text>
+    <text x="36" y="268" fill="#8b949e">next: <tspan fill="#c9d1d9">Recreate the 'api' container (e.g. `docker compose up -d --force-recreate api`) to apply the updated config.</tspan></text>
+
+    <text x="20" y="308" fill="#e6edf3" font-weight="bold">Summary:</text>
+    <text x="94" y="308" fill="#c9d1d9">total=2 match=1 drift=1 missing=0 unavailable=0 unsupported=0</text>
+    <text x="20" y="340" fill="#8b949e">PS C:\Users\itspr\source\repos\stategap&gt; <tspan fill="#e6edf3">_</tspan></text>
+  </g>
+</svg>

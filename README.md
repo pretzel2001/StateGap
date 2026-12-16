@@ -1,51 +1,82 @@
 # StateGap
 
-**StateGap** is a local, read-only CLI that checks whether selected Docker Compose `configs` declarations match the corresponding files visible inside running containers.
+A small, read-only Rust CLI that checks whether Docker Compose `configs` in your YAML actually match the files inside your running containers.
 
-The initial release focuses on file-backed (`file:`) and inline (`content:`) Compose `configs`. It reports differences between the expected source content and the observed runtime content, where Docker's configuration model makes that comparison meaningful.
+When you edit an inline config or forget to recreate a container after changing a Compose file, the container can quietly keep serving old config bytes. `stategap inspect` reads the declared source on disk and pulls the live target file through the Docker Engine API (no `docker exec`), compares their SHA-256 hashes, and tells you what matches, what drifted, and what couldn't be checked.
 
-> **Important scope boundary:** StateGap is not a general-purpose Docker security scanner, Compose validator, deployment manager, or universal configuration-drift detector. Docker Compose features have different runtime semantics. Version 0.1 deliberately supports a narrow, testable subset.
+![stategap inspect output](docs/assets/demo.svg)
 
-## Goals
+## Install
 
-- Detect stale or missing supported configuration files in running Compose services.
-- Explain the source, target path, container and observed result for each finding.
-- Produce human-readable terminal output and machine-readable JSON.
-- Never modify containers, files, Compose projects or Docker resources.
+Anyone can install and run `stategap` locally.
 
-## Non-goals for v0.1
+### Prerequisites
 
-- Automatically recreate or restart containers.
-- Modify Compose files or runtime files.
-- Support Kubernetes, Swarm, remote Docker contexts or multi-host orchestration.
-- Claim coverage of all mounts, secrets, environment variables or every Compose implementation.
-- Store scan history in a database or send data to a cloud service.
+- **Docker Engine** or **Docker Desktop** running locally (needed at runtime so `stategap` can query containers and read target files).
+- **Rust toolchain** (`cargo` and `rustc` 1.75+) to build from source:
+  - macOS / Linux: install via [rustup.rs](https://rustup.rs/)
+  - Windows: install Rustup (`winget install Rustlang.Rustup`) plus either Visual Studio C++ Build Tools or MinGW-w64 (`winget install BrechtSanders.WinLibs.POSIX.UCRT` with `rustup toolchain install stable-x86_64-pc-windows-gnu`)
+
+### Install from GitHub
+
+```bash
+cargo install --git https://github.com/pretzel2001/StateGap.git --locked
+```
+
+Or clone and install locally:
+
+```bash
+git clone https://github.com/pretzel2001/StateGap.git
+cd StateGap
+cargo install --path . --locked
+```
+
+Once installed, `stategap` has no external runtime dependencies other than a running local Docker daemon.
 
 ## Usage
 
+Run inside a folder containing `compose.yaml`, `compose.yml`, `docker-compose.yaml`, or `docker-compose.yml`:
+
 ```bash
 stategap inspect
+```
+
+Or point to a specific file / project:
+
+```bash
 stategap inspect -f path/to/compose.yaml
 stategap inspect -p my_project --json
 stategap inspect --no-color
 ```
 
-### Exit Codes
+### Try it with the included test fixture
 
-| Exit code | Meaning |
-|---:|---|
-| `0` | Inspection completed; no `drift` or `missing` findings |
-| `1` | Inspection completed; one or more `drift` or `missing` findings |
-| `2` | CLI invocation, Compose discovery/parsing, or source-read error |
-| `3` | Docker Engine unavailable or API error prevented inspection |
+`stategap` itself runs natively on your machine (not inside a Docker container), so nothing appears in Docker Desktop until you start a Compose project. To test it against a real container:
 
-### Finding Statuses
+```bash
+docker compose -f tests/fixtures/compose/basic-compose.yaml up -d
+stategap inspect -f tests/fixtures/compose/basic-compose.yaml
+docker compose -f tests/fixtures/compose/basic-compose.yaml down
+```
 
-- `match`: Expected and observed bytes are identical (SHA-256).
-- `drift`: Both source and runtime target were read and bytes differ.
-- `missing`: Container was running and checked, but the target path does not exist.
-- `unavailable`: Container is missing/stopped, or runtime target could not be read (permission error, symlink, directory, or API error).
-- `unsupported`: Compose declaration is outside v0.1 scope (e.g., `external: true`, `environment:`, or undeclared config).
+### Statuses & Exit Codes
+
+| Status | Meaning |
+|---|---|
+| `MATCH` | Source and container bytes are identical (SHA-256) |
+| `DRIFT` | Both sides were read and the bytes differ |
+| `MISSING` | Container is running, but the target path does not exist |
+| `UNAVAILABLE` | Container is missing/stopped, or the target couldn't be read (e.g. symlink/permission error) |
+| `UNSUPPORTED` | Config uses a form outside v0.1 scope (`external: true`, `environment:`, etc.) |
+
+Exit codes: `0` (no drift/missing), `1` (drift or missing found), `2` (CLI or Compose parse/source error), `3` (Docker unavailable/API error).
+
+## Scope & Limitations (v0.1)
+
+- Read-only: never modifies, restarts, or execs into containers.
+- Never prints raw config contents (only SHA-256 hashes).
+- Supports top-level `configs` with `file:` or inline `content:` and service-level short/long `configs` references.
+- Secrets, environment variables, bind mounts/volumes, multi-file `-f` merging, and Swarm/remote contexts are out of scope for v0.1.
 
 ## Development
 
@@ -55,15 +86,10 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 ```
 
-To enable Docker-backed integration tests when a local Docker daemon is running:
+To include the live Docker Compose integration test (requires Docker running):
 
 ```bash
 STATEGAP_DOCKER_TESTS=1 cargo test --test docker_integration
 ```
 
-## Documentation
-
-- [Project scope](docs/PROJECT_SCOPE.md)
-- [Architecture](docs/ARCHITECTURE(1).md)
-- [Implementation plan](docs/IMPLEMENTATION_PLAN.md)
-- [Technical decisions and risks](docs/TECHNICAL_DECISIONS.md)
+More design notes live in [docs/](docs/PROJECT_SCOPE.md).
