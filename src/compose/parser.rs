@@ -23,6 +23,8 @@ pub struct ComposeDocument {
 pub struct ServiceSpec {
     #[serde(default)]
     pub configs: Vec<ServiceConfigRef>,
+    #[serde(default)]
+    pub volumes: Vec<serde_yaml::Value>,
 }
 
 /// A service-level reference to a top-level config (short or long syntax).
@@ -98,6 +100,13 @@ pub fn merge_compose_documents(docs: Vec<ComposeDocument>) -> ComposeDocument {
         }
         for (svc_name, svc_spec) in doc.services {
             let entry = merged.services.entry(svc_name).or_default();
+            for volume in svc_spec.volumes {
+                let target = volume_parts(&volume).map(|(_, _, target)| target);
+                entry.volumes.retain(|existing| {
+                    target.is_none() || volume_parts(existing).map(|(_, _, t)| t) != target
+                });
+                entry.volumes.push(volume);
+            }
             for cfg_ref in svc_spec.configs {
                 let target_key = ref_target_key(&cfg_ref);
                 if let Some(pos) = entry
@@ -124,4 +133,36 @@ fn ref_target_key(cfg_ref: &ServiceConfigRef) -> String {
             .clone()
             .unwrap_or_else(|| format!("/{}", long.source)),
     }
+}
+
+/// Splits a volume entry into `(type, source, target)`, still un-interpolated.
+/// `type` is empty for short syntax; `None` means there is no source to compare.
+pub fn volume_parts(volume: &serde_yaml::Value) -> Option<(String, String, String)> {
+    if let Some(short) = volume.as_str() {
+        let mut parts = Vec::new();
+        let (mut start, mut depth) = (0, 0usize);
+        for (i, c) in short.char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                // A lone leading letter before ':' is a Windows drive, not a separator.
+                ':' if depth == 0
+                    && !(i == start + 1
+                        && short[start..].starts_with(|c: char| c.is_ascii_alphabetic())
+                        && short[i + 1..].starts_with(['\\', '/'])) =>
+                {
+                    parts.push(&short[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(&short[start..]);
+        return match parts[..] {
+            [source, target, ..] => Some((String::new(), source.into(), target.into())),
+            _ => None,
+        };
+    }
+    let field = |key: &str| volume.get(key).and_then(|v| v.as_str()).map(str::to_string);
+    Some((field("type")?, field("source")?, field("target")?))
 }

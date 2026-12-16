@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use stategap::compose::{
-    derive_project_name, discover_compose_file, load_expected_bytes, parse_compose_file,
-    parse_compose_str, resolve_expectations, ExpectedSource,
+    derive_project_name, discover_compose_file, interpolate_vars, load_dotenv_file,
+    load_expected_bytes, parse_compose_file, parse_compose_str, resolve_expectations,
+    resolve_expectations_with_env, volume_parts, ExpectedSource,
 };
 use stategap::error::StateGapError;
 use tempfile::TempDir;
@@ -178,12 +180,63 @@ configs:
 
 #[test]
 fn later_compose_files_override_earlier_ones() {
-    let parse =
-        |y| stategap::compose::parse_compose_str(y, std::path::Path::new("c.yaml")).unwrap();
+    let parse = |y| parse_compose_str(y, std::path::Path::new("c.yaml")).unwrap();
     let merged = stategap::compose::merge_compose_documents(vec![
         parse("services: {api: {configs: [{source: a, target: /x}, b]}}\nconfigs: {a: {content: one}}"),
         parse("services: {api: {configs: [{source: c, target: /x}]}}\nconfigs: {a: {content: two}}"),
     ]);
     assert_eq!(merged.services["api"].configs.len(), 2);
     assert_eq!(merged.configs["a"].content.as_deref(), Some("two"));
+}
+
+#[test]
+fn interpolates_like_compose() {
+    let vars = HashMap::from([("SG_A".into(), "x".into()), ("SG_E".into(), String::new())]);
+    let ok = |s| interpolate_vars(s, &vars).unwrap();
+    assert_eq!(ok("$SG_A ${SG_A} $$SG_A $"), "x x $SG_A $");
+    assert_eq!(ok("${SG_E:-d}|${SG_E-d}|${SG_NO-d}"), "d||d");
+    assert_eq!(ok("${SG_NO:-${SG_A}}|${SG_A:+y}|${SG_NO+y}"), "x|y|");
+    assert!(interpolate_vars("${SG_NO:?secret}", &vars).is_err());
+    assert!(interpolate_vars("${SG_A", &vars).is_err());
+}
+
+#[test]
+fn resolves_bind_mounts_and_env_without_printing_values() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join(".env"),
+        "SG_FILE=app.conf # note\nSG_Q='$lit'\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.conf"), "a").unwrap();
+    let env = load_dotenv_file(dir.path());
+    assert_eq!(env["SG_Q"], "$lit");
+
+    let yaml = r#"
+services:
+  api:
+    volumes:
+      - ./${SG_FILE}:/etc/app.conf:ro
+      - {type: bind, source: ./app.conf, target: /etc/long.conf}
+      - .:/srv
+      - data:/var/lib/data
+      - /anonymous
+      - {type: tmpfs, target: /tmp}
+"#;
+    let doc = parse_compose_str(yaml, std::path::Path::new("c.yaml")).unwrap();
+    let found = resolve_expectations_with_env(&doc, dir.path(), &env);
+    assert_eq!(found.len(), 4);
+    for exp in &found[..2] {
+        assert_eq!(load_expected_bytes(&exp.source).unwrap().unwrap(), b"a");
+    }
+    for exp in &found[2..] {
+        assert!(matches!(exp.source, ExpectedSource::Unsupported { .. }));
+    }
+    assert!(
+        matches!(&found[0].source, ExpectedSource::File { display_source, .. }
+        if display_source == "volume:./${SG_FILE}")
+    );
+
+    let drive = serde_yaml::from_str(r#"'C:\cfg\a:/a'"#).unwrap();
+    assert_eq!(volume_parts(&drive).unwrap().1, r"C:\cfg\a");
 }

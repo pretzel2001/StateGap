@@ -12,7 +12,8 @@ When you edit an inline config or forget to recreate a container after changing 
 
 ## Install
 
-Anyone can install and run `stategap` locally.
+Download a binary for Linux x86_64 or Windows x86_64 from the
+[latest release](https://github.com/pretzel2001/StateGap/releases/latest), or build from source.
 
 ### Prerequisites
 
@@ -67,6 +68,23 @@ stategap inspect -f tests/fixtures/compose/basic-compose.yaml
 docker compose -f tests/fixtures/compose/basic-compose.yaml down
 ```
 
+### What gets checked
+
+- Top-level `configs` with `file:` or inline `content:`.
+- Single-file bind mounts in service `volumes` (short and long syntax). Directory mounts and named volumes report `UNSUPPORTED`.
+- `$VAR` / `${VAR}` interpolation (with `:-`, `-`, `:?`, `?`, `:+`, `+`, `$$`) from the shell environment and the `.env` next to the first Compose file.
+
+### Remote Docker
+
+`DOCKER_HOST` is honored for `unix://`, `npipe://`, `tcp://` and TLS (`DOCKER_TLS_VERIFY=1` with `DOCKER_CERT_PATH`). `ssh://` hosts and `docker context use` are not; for SSH, forward the socket and point at it:
+
+```bash
+ssh -nNT -L 2375:/var/run/docker.sock user@host &
+DOCKER_HOST=tcp://127.0.0.1:2375 stategap inspect
+```
+
+That local port gives full control of the remote Docker to anything on your machine, so close the tunnel when done.
+
 ### Statuses & Exit Codes
 
 | Status | Meaning |
@@ -108,12 +126,12 @@ Exit codes: `0` (no drift/missing), `1` (drift or missing found, or unavailable 
 
 </details>
 
-## Scope & Limitations (v0.2)
+## Scope & Limitations
 
 - Read-only: never modifies, restarts, or execs into containers.
 - Never prints raw config contents (only SHA-256 hashes) unless you pass `--diff`.
 - Supports top-level `configs` with `file:` or inline `content:` and service-level short/long `configs` references.
-- Secrets, environment variables, bind mounts/volumes, and Swarm/remote contexts are out of scope.
+- Secrets, environment variables, directory and named-volume contents, `--env-file`, `ssh://` hosts, Docker contexts and Swarm are out of scope.
 
 ## Development
 

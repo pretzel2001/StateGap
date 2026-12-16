@@ -5,7 +5,7 @@ description: Rules for Docker Engine API connection, Compose container discovery
 
 # Docker Inspection
 
-- Connect to the local Docker Engine via `bollard::Docker::connect_with_local_defaults()`.
+- Connect to the local Docker Engine via `bollard::Docker::connect_with_defaults()` (honors `DOCKER_HOST`).
 - Discover containers strictly via Compose labels (`com.docker.compose.project` and `com.docker.compose.service`). Never guess from container names alone.
 - Inspect each matching container separately (supports multiple replicas).
 - If a container is not running, do not attempt archive retrieval; classify its targets as `unavailable`.

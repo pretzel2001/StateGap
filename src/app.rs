@@ -8,8 +8,9 @@ use crate::compare::{
     unsupported_finding, Finding, InspectionReport,
 };
 use crate::compose::{
-    derive_project_name, discover_compose_files, load_expected_bytes, merge_compose_documents,
-    parse_compose_file, resolve_expectations, ExpectedSource,
+    derive_project_name, discover_compose_files, interpolate_vars, load_dotenv_file,
+    load_expected_bytes, merge_compose_documents, parse_compose_file,
+    resolve_expectations_with_env, ExpectedSource,
 };
 use crate::docker::{connect_local_docker, discover_service_containers, read_container_file};
 use crate::error::StateGapError;
@@ -50,8 +51,13 @@ async fn run_inspect(args: &InspectArgs) -> Result<i32, StateGapError> {
     }
     let doc = merge_compose_documents(docs);
 
-    let project = derive_project_name(args.project.as_deref(), doc.name.as_deref(), compose_dir);
-    let expectations = resolve_expectations(&doc, compose_dir);
+    let dotenv_vars = load_dotenv_file(compose_dir);
+    let doc_name = doc
+        .name
+        .as_deref()
+        .and_then(|name| interpolate_vars(name, &dotenv_vars).ok());
+    let project = derive_project_name(args.project.as_deref(), doc_name.as_deref(), compose_dir);
+    let expectations = resolve_expectations_with_env(&doc, compose_dir, &dotenv_vars);
 
     let docker = connect_local_docker().await?;
 
