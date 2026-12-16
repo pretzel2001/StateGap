@@ -1,6 +1,8 @@
 use std::process::Command;
 
-use stategap::compare::{evaluate_runtime_result, FindingStatus};
+use assert_cmd::Command as AssertCommand;
+use predicates::prelude::*;
+use stategap::compare::{evaluate_runtime_result, FindingStatus, InspectionReport};
 use stategap::compose::{
     load_expected_bytes, parse_compose_file, resolve_expectations, ExpectedSource,
 };
@@ -96,33 +98,23 @@ async fn docker_integration_match_drift_and_stopped() {
         assert_eq!(finding.status, FindingStatus::Match);
     }
 
-    // 2. Edit inline config content without recreating the container and verify Drift.
+    // 2. Edit inline config content without recreating the container and verify Drift + CLI exit code 1.
     let drifted_compose = format!(
         "name: {project}\nservices:\n  api:\n    image: alpine:3.20\n    command: [\"sleep\", \"infinity\"]\n    configs:\n      - source: app_cfg\n        target: /etc/app/config.json\n      - inline_cfg\nconfigs:\n  app_cfg:\n    file: ./app.json\n  inline_cfg:\n    content: \"v2-drifted\\n\"\n"
     );
     std::fs::write(&compose_path, drifted_compose).unwrap();
 
-    let drifted_doc = parse_compose_file(&compose_path).unwrap();
-    let drifted_expectations = resolve_expectations(&drifted_doc, tmp.path());
-    let inline_exp = drifted_expectations
-        .iter()
-        .find(|e| e.config_name == "inline_cfg")
-        .unwrap();
-    let inline_bytes = load_expected_bytes(&inline_exp.source).unwrap().unwrap();
-    let outcome = read_container_file(&docker, &container.id, &inline_exp.target_path).await;
-    let drift_finding = evaluate_runtime_result(
-        &project,
-        &inline_exp.service,
-        &container.id,
-        &container.name,
-        "inline:inline_cfg",
-        &inline_exp.target_path,
-        &inline_bytes,
-        outcome,
-    );
-    assert_eq!(drift_finding.status, FindingStatus::Drift);
+    let assert = AssertCommand::cargo_bin("stategap")
+        .unwrap()
+        .args(["inspect", "-f", compose_path.to_str().unwrap(), "--json"])
+        .assert()
+        .code(1);
+    let report: InspectionReport =
+        serde_json::from_slice(&assert.get_output().stdout).expect("valid JSON report");
+    assert_eq!(report.summary.matches, 1);
+    assert_eq!(report.summary.drift, 1);
 
-    // 3. Stop container and verify discovery reports non-running state.
+    // 3. Stop container and verify discovery reports non-running state (Unavailable).
     let stop = Command::new("docker")
         .args(["compose", "-f", &compose_path.to_string_lossy(), "stop"])
         .output()
@@ -134,4 +126,56 @@ async fn docker_integration_match_drift_and_stopped() {
         .unwrap();
     assert_eq!(stopped_containers.len(), 1);
     assert!(!stopped_containers[0].is_running());
+}
+
+#[tokio::test]
+async fn docker_integration_missing_target_and_unstarted_service() {
+    if std::env::var("STATEGAP_DOCKER_TESTS").as_deref() != Ok("1") {
+        eprintln!("skipping Docker integration test (set STATEGAP_DOCKER_TESTS=1 to enable)");
+        return;
+    }
+
+    let tmp = TempDir::new().expect("create temp dir");
+    let project = format!("stategap_edge_{}", std::process::id());
+    let compose_path = tmp.path().join("compose.yaml");
+
+    // Start container with /etc/real.txt mounted
+    let initial_compose = format!(
+        "name: {project}\nservices:\n  api:\n    image: alpine:3.20\n    command: [\"sleep\", \"infinity\"]\n    configs:\n      - source: inline_cfg\n        target: /etc/real.txt\nconfigs:\n  inline_cfg:\n    content: \"hello\\n\"\n"
+    );
+    std::fs::write(&compose_path, initial_compose).unwrap();
+
+    let _cleanup = ComposeCleanup {
+        compose_file: &compose_path,
+    };
+
+    let up = Command::new("docker")
+        .args(["compose", "-f", &compose_path.to_string_lossy(), "up", "-d"])
+        .output()
+        .expect("run docker compose up -d");
+    assert!(
+        up.status.success(),
+        "docker compose up -d failed: {}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+
+    // Change target path in YAML to a path that does NOT exist inside the running container,
+    // and add a second service ('worker') that was never started.
+    let updated_compose = format!(
+        "name: {project}\nservices:\n  api:\n    image: alpine:3.20\n    command: [\"sleep\", \"infinity\"]\n    configs:\n      - source: inline_cfg\n        target: /etc/missing_in_container.txt\n  worker:\n    image: alpine:3.20\n    configs:\n      - source: inline_cfg\n        target: /etc/worker.txt\nconfigs:\n  inline_cfg:\n    content: \"hello\\n\"\n"
+    );
+    std::fs::write(&compose_path, updated_compose).unwrap();
+
+    let assert = AssertCommand::cargo_bin("stategap")
+        .unwrap()
+        .args(["inspect", "-f", compose_path.to_str().unwrap(), "--json"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("missing"));
+
+    let report: InspectionReport =
+        serde_json::from_slice(&assert.get_output().stdout).expect("valid JSON report");
+    assert_eq!(report.summary.missing, 1);
+    assert_eq!(report.summary.unavailable, 1);
+    assert_eq!(report.findings.len(), 2);
 }

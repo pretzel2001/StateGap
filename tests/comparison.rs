@@ -1,11 +1,14 @@
 use std::path::PathBuf;
 
+use assert_cmd::Command;
+use predicates::prelude::*;
 use stategap::compare::{
     evaluate_runtime_result, sha256_hex, unsupported_finding, FindingStatus, InspectionReport,
 };
 use stategap::docker::{extract_file_from_tar, RuntimeReadOutcome};
 use stategap::output::{render_json, render_terminal_with_color};
-use tar::{Builder, Header};
+use tar::{Builder, EntryType, Header};
+use tempfile::TempDir;
 
 #[test]
 fn sha256_is_deterministic_and_byte_exact() {
@@ -13,6 +16,46 @@ fn sha256_is_deterministic_and_byte_exact() {
     let b = b"key=value\r\n";
     assert_eq!(sha256_hex(a), sha256_hex(a));
     assert_ne!(sha256_hex(a), sha256_hex(b));
+}
+
+#[test]
+fn detects_subtle_whitespace_and_crlf_drift() {
+    let expected = b"port=8080\n";
+    let crlf = evaluate_runtime_result(
+        "proj",
+        "api",
+        "abcdef1234567890",
+        "proj-api-1",
+        "file:./app.env",
+        "/app.env",
+        expected,
+        RuntimeReadOutcome::Found(b"port=8080\r\n".to_vec()),
+    );
+    assert_eq!(crlf.status, FindingStatus::Drift);
+
+    let trailing_space = evaluate_runtime_result(
+        "proj",
+        "api",
+        "abcdef1234567890",
+        "proj-api-1",
+        "file:./app.env",
+        "/app.env",
+        expected,
+        RuntimeReadOutcome::Found(b"port=8080 \n".to_vec()),
+    );
+    assert_eq!(trailing_space.status, FindingStatus::Drift);
+
+    let empty_observed = evaluate_runtime_result(
+        "proj",
+        "api",
+        "abcdef1234567890",
+        "proj-api-1",
+        "file:./app.env",
+        "/app.env",
+        expected,
+        RuntimeReadOutcome::Found(Vec::new()),
+    );
+    assert_eq!(empty_observed.status, FindingStatus::Drift);
 }
 
 #[test]
@@ -133,6 +176,71 @@ fn extracts_regular_file_from_docker_tar_archive() {
 
     let outcome = extract_file_from_tar(&tar_bytes);
     assert_eq!(outcome, RuntimeReadOutcome::Found(payload.to_vec()));
+}
+
+#[test]
+fn tar_reader_rejects_symlink_directory_and_empty_archive() {
+    // Symlink entry -> Unavailable
+    let mut sym_builder = Builder::new(Vec::new());
+    let mut sym_header = Header::new_gnu();
+    sym_header.set_entry_type(EntryType::Symlink);
+    sym_header.set_size(0);
+    sym_header.set_mode(0o777);
+    sym_header.set_cksum();
+    sym_builder
+        .append_link(&mut sym_header, "link.txt", "/etc/other.txt")
+        .unwrap();
+    let sym_tar = sym_builder.into_inner().unwrap();
+    assert!(matches!(
+        extract_file_from_tar(&sym_tar),
+        RuntimeReadOutcome::Unavailable { .. }
+    ));
+
+    // Directory entry -> Unavailable
+    let mut dir_builder = Builder::new(Vec::new());
+    let mut dir_header = Header::new_gnu();
+    dir_header.set_entry_type(EntryType::Directory);
+    dir_header.set_size(0);
+    dir_header.set_mode(0o755);
+    dir_header.set_cksum();
+    dir_builder
+        .append_data(&mut dir_header, "conf.d/", &[][..])
+        .unwrap();
+    let dir_tar = dir_builder.into_inner().unwrap();
+    assert!(matches!(
+        extract_file_from_tar(&dir_tar),
+        RuntimeReadOutcome::Unavailable { .. }
+    ));
+
+    // Empty tar archive -> Missing
+    let empty_tar = Builder::new(Vec::new()).into_inner().unwrap();
+    assert_eq!(
+        extract_file_from_tar(&empty_tar),
+        RuntimeReadOutcome::Missing
+    );
+}
+
+#[test]
+fn cli_exits_2_on_missing_or_invalid_compose_file() {
+    let dir = TempDir::new().unwrap();
+    let missing_path = dir.path().join("missing.yaml");
+
+    Command::cargo_bin("stategap")
+        .unwrap()
+        .args(["inspect", "-f", missing_path.to_str().unwrap()])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("compose file not found"));
+
+    let bad_path = dir.path().join("bad.yaml");
+    std::fs::write(&bad_path, "services:\n  api: [broken\n").unwrap();
+
+    Command::cargo_bin("stategap")
+        .unwrap()
+        .args(["inspect", "-f", bad_path.to_str().unwrap()])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("failed to parse compose YAML"));
 }
 
 #[test]

@@ -2,8 +2,9 @@ use std::path::PathBuf;
 
 use stategap::compose::{
     derive_project_name, discover_compose_file, load_expected_bytes, parse_compose_file,
-    resolve_expectations, ExpectedSource,
+    parse_compose_str, resolve_expectations, ExpectedSource,
 };
+use stategap::error::StateGapError;
 use tempfile::TempDir;
 
 fn fixture_path(rel: &str) -> PathBuf {
@@ -97,4 +98,80 @@ fn derives_project_name_with_expected_precedence() {
         "doc_name"
     );
     assert_eq!(derive_project_name(None, None, &dir), "my_app");
+}
+
+#[test]
+fn errors_on_missing_compose_file_and_empty_dir() {
+    let dir = TempDir::new().unwrap();
+    let explicit = dir.path().join("does-not-exist.yaml");
+
+    let err = discover_compose_file(Some(&explicit), dir.path()).unwrap_err();
+    assert!(matches!(err, StateGapError::ComposeFileNotFound(_)));
+    assert_eq!(err.exit_code(), 2);
+
+    let err2 = discover_compose_file(None, dir.path()).unwrap_err();
+    assert!(matches!(err2, StateGapError::NoComposeFileDiscovered(_)));
+    assert_eq!(err2.exit_code(), 2);
+}
+
+#[test]
+fn errors_on_malformed_yaml() {
+    let bad_yaml = "services:\n  api:\n    configs: [unclosed\n";
+    let err = parse_compose_str(bad_yaml, PathBuf::from("bad.yaml").as_path()).unwrap_err();
+    assert!(matches!(err, StateGapError::ComposeParseError { .. }));
+    assert_eq!(err.exit_code(), 2);
+}
+
+#[test]
+fn classifies_ambiguous_or_invalid_target_and_source_as_unsupported() {
+    let yaml = r#"
+services:
+  api:
+    configs:
+      - source: both_cfg
+        target: /etc/both.txt
+      - source: empty_cfg
+        target: /etc/empty.txt
+      - source: valid_cfg
+        target: relative/no-leading-slash.txt
+configs:
+  both_cfg:
+    file: ./a.txt
+    content: "hello"
+  empty_cfg: {}
+  valid_cfg:
+    content: "ok"
+"#;
+    let doc = parse_compose_str(yaml, PathBuf::from("compose.yaml").as_path()).unwrap();
+    let expectations = resolve_expectations(&doc, PathBuf::from(".").as_path());
+    assert_eq!(expectations.len(), 3);
+
+    for exp in expectations {
+        assert!(
+            matches!(exp.source, ExpectedSource::Unsupported { .. }),
+            "expected unsupported for {}, got {:?}",
+            exp.config_name,
+            exp.source
+        );
+    }
+}
+
+#[test]
+fn errors_when_declared_source_file_is_missing_on_disk() {
+    let dir = TempDir::new().unwrap();
+    let yaml = r#"
+services:
+  api:
+    configs:
+      - source: missing_file_cfg
+        target: /etc/app.json
+configs:
+  missing_file_cfg:
+    file: ./missing.json
+"#;
+    let doc = parse_compose_str(yaml, dir.path().join("compose.yaml").as_path()).unwrap();
+    let expectations = resolve_expectations(&doc, dir.path());
+    let err = load_expected_bytes(&expectations[0].source).unwrap_err();
+    assert!(matches!(err, StateGapError::SourceReadError { .. }));
+    assert_eq!(err.exit_code(), 2);
 }

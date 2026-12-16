@@ -4,7 +4,11 @@ A small, read-only Rust CLI that checks whether Docker Compose `configs` in your
 
 When you edit an inline config or forget to recreate a container after changing a Compose file, the container can quietly keep serving old config bytes. `stategap inspect` reads the declared source on disk and pulls the live target file through the Docker Engine API (no `docker exec`), compares their SHA-256 hashes, and tells you what matches, what drifted, and what couldn't be checked.
 
-![stategap inspect output](docs/assets/demo.svg)
+### Matching & Drift Detection
+
+![stategap inspect match output](assets/Screenshot%202026-12-16%20223738.png)
+
+![stategap inspect drift output](assets/Screenshot%202026-12-16%20224033.png)
 
 ## Install
 
@@ -70,6 +74,35 @@ docker compose -f tests/fixtures/compose/basic-compose.yaml down
 | `UNSUPPORTED` | Config uses a form outside v0.1 scope (`external: true`, `environment:`, etc.) |
 
 Exit codes: `0` (no drift/missing), `1` (drift or missing found), `2` (CLI or Compose parse/source error), `3` (Docker unavailable/API error).
+
+## More Examples
+
+<details>
+<summary>JSON output, stopped containers, unsupported forms, errors, and test suite</summary>
+
+**JSON output (`--json`)**
+
+![stategap inspect json output](assets/Screenshot%202026-12-16%20223857.png)
+
+**Stopped container (`UNAVAILABLE`)**
+
+![stategap inspect stopped container](assets/Screenshot%202026-12-16%20224203.png)
+
+**Unsupported Compose config forms (`UNSUPPORTED`)**
+
+![stategap inspect unsupported configs](assets/Screenshot%202026-12-16%20224303.png)
+
+**Missing Compose file (exit code `2`)**
+
+![stategap inspect missing compose file](assets/Screenshot%202026-12-16%20224332.png)
+
+**Unit & live Docker integration tests (`cargo test`)**
+
+![cargo test unit and parser tests](assets/Screenshot%202026-12-16%20224633.png)
+
+![cargo test docker integration tests](assets/Screenshot%202026-12-16%20224708.png)
+
+</details>
 
 ## Scope & Limitations (v0.1)
 
