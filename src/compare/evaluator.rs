@@ -87,6 +87,8 @@ pub struct InspectionReport {
     pub compose_file: String,
     pub findings: Vec<Finding>,
     pub summary: InspectionSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remediation_command: Option<String>,
 }
 
 impl InspectionReport {
@@ -97,6 +99,7 @@ impl InspectionReport {
             compose_file,
             findings,
             summary,
+            remediation_command: None,
         }
     }
 
@@ -330,5 +333,67 @@ pub fn unavailable_container_finding(
         message,
         guidance,
         diff: None,
+    }
+}
+
+/// Builds a deduplicated `docker compose up -d --force-recreate` command
+/// for services with `drift` or `missing` findings.
+pub fn build_remediation_command(
+    compose_files: &[std::path::PathBuf],
+    project: Option<&str>,
+    findings: &[Finding],
+) -> Option<String> {
+    let mut services = Vec::new();
+    for finding in findings {
+        if matches!(
+            finding.status,
+            FindingStatus::Drift | FindingStatus::Missing
+        ) && !services.iter().any(|s: &String| s == &finding.service)
+        {
+            services.push(finding.service.clone());
+        }
+    }
+
+    if services.is_empty() {
+        return None;
+    }
+
+    let mut parts = vec!["docker".to_string(), "compose".to_string()];
+    for file in compose_files {
+        parts.push("-f".to_string());
+        parts.push(shell_quote(&file.display().to_string()));
+    }
+    if let Some(proj) = project {
+        parts.push("-p".to_string());
+        parts.push(shell_quote(proj));
+    }
+    parts.push("up".to_string());
+    parts.push("-d".to_string());
+    parts.push("--force-recreate".to_string());
+    parts.extend(services.into_iter().map(|s| shell_quote(&s)));
+
+    Some(parts.join(" "))
+}
+
+fn shell_quote(arg: &str) -> String {
+    if arg.is_empty()
+        || arg.bytes().any(|b| {
+            !matches!(
+                b,
+                b'a'..=b'z'
+                    | b'A'..=b'Z'
+                    | b'0'..=b'9'
+                    | b'-'
+                    | b'_'
+                    | b'.'
+                    | b'/'
+                    | b'\\'
+                    | b':'
+            )
+        })
+    {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    } else {
+        arg.to_string()
     }
 }

@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use crate::cli::{Commands, InspectArgs};
 use crate::compare::{
-    evaluate_runtime_result_with_diff, sha256_hex, unavailable_container_finding,
-    unsupported_finding, Finding, InspectionReport,
+    build_remediation_command, evaluate_runtime_result_with_diff, sha256_hex,
+    unavailable_container_finding, unsupported_finding, Finding, InspectionReport,
 };
 use crate::compose::{
     derive_project_name, discover_compose_files, interpolate_vars, load_dotenv_file,
@@ -172,7 +172,9 @@ async fn run_inspect(args: &InspectArgs) -> Result<i32, StateGapError> {
         .collect::<Vec<_>>()
         .join(", ");
 
-    let report = InspectionReport::new(project, compose_display, findings);
+    let remediation = build_remediation_command(&args.file, args.project.as_deref(), &findings);
+    let mut report = InspectionReport::new(project, compose_display, findings);
+    report.remediation_command = remediation;
 
     if args.json {
         let json = render_json(&report).map_err(|err| {

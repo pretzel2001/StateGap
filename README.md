@@ -126,12 +126,16 @@ Exit codes: `0` (no drift/missing), `1` (drift or missing found, or unavailable 
 
 </details>
 
-## Scope & Limitations
+## Scope & Non-Goals
 
-- Read-only: never modifies, restarts, or execs into containers.
-- Never prints raw config contents (only SHA-256 hashes) unless you pass `--diff`.
-- Supports top-level `configs` with `file:` or inline `content:` and service-level short/long `configs` references.
-- Secrets, environment variables, directory and named-volume contents, `--env-file`, `ssh://` hosts, Docker contexts and Swarm are out of scope.
+StateGap is intentionally narrow: it checks local Compose `configs` (`file:` and inline `content:`) and single-file bind mounts against running containers via the Docker Engine API, without `docker exec` or mutating state.
+
+**Deliberate non-goals:**
+
+- **Auto-remediation (`--apply` / `--fix`):** StateGap is strictly read-only. On drift or missing targets, it prints the exact `docker compose up -d --force-recreate <service>` command so you stay in control of container restarts.
+- **Secrets & environment variables:** Comparing secret payloads conflicts with the "never print or handle raw secret contents" guarantee, and declared environment settings are handled by Compose pre-flight tools.
+- **Directory mounts & named volumes:** Directory bind mounts do not suffer from the single-file inode-staleness bug, and hashing arbitrary volume data over the Docker tar stream is slow and noisy.
+- **Docker Swarm, `ssh://` hosts, and Docker contexts:** Different orchestration and transport architectures outside local Compose workflows (`--env-file` is also not supported).
 
 ## Development
 

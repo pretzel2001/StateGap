@@ -75,6 +75,9 @@ pub fn render_terminal_with_color(report: &InspectionReport, use_color: bool) ->
         "{bold}Summary:{bold:#} total={} match={} drift={} missing={} unavailable={} unsupported={}\n",
         s.total, s.matches, s.drift, s.missing, s.unavailable, s.unsupported
     ));
+    if let Some(cmd) = &report.remediation_command {
+        out.push_str(&format!("{bold}Recreate:{bold:#} {cmd}\n"));
+    }
 
     out
 }

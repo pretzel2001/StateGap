@@ -4,8 +4,8 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use stategap::cli::FailOnPolicy;
 use stategap::compare::{
-    compute_line_diff, evaluate_runtime_result, sha256_hex, unavailable_container_finding,
-    unsupported_finding, FindingStatus, InspectionReport,
+    build_remediation_command, compute_line_diff, evaluate_runtime_result, sha256_hex,
+    unavailable_container_finding, unsupported_finding, FindingStatus, InspectionReport,
 };
 use stategap::docker::{extract_file_from_tar, resolve_container_symlink, RuntimeReadOutcome};
 use stategap::output::{render_json, render_terminal_with_color};
@@ -287,4 +287,85 @@ fn resolves_container_symlinks() {
         "/etc/c.json"
     );
     assert_eq!(resolve_container_symlink("/c", "/opt/./c"), "/opt/c");
+}
+
+#[test]
+fn remediation_command_deduplicates_services_and_preserves_flags() {
+    let drift_api_1 = evaluate_runtime_result(
+        "proj",
+        "api",
+        "c1",
+        "proj-api-1",
+        "file:./a.json",
+        "/a.json",
+        b"new",
+        RuntimeReadOutcome::Found(b"old".to_vec()),
+    );
+    let drift_api_2 = evaluate_runtime_result(
+        "proj",
+        "api",
+        "c1",
+        "proj-api-1",
+        "file:./b.json",
+        "/b.json",
+        b"new",
+        RuntimeReadOutcome::Found(b"old".to_vec()),
+    );
+    let missing_worker = evaluate_runtime_result(
+        "proj",
+        "worker",
+        "c2",
+        "proj-worker-1",
+        "file:./w.json",
+        "/w.json",
+        b"new",
+        RuntimeReadOutcome::Missing,
+    );
+    let match_web = evaluate_runtime_result(
+        "proj",
+        "web",
+        "c3",
+        "proj-web-1",
+        "file:./web.json",
+        "/web.json",
+        b"same",
+        RuntimeReadOutcome::Found(b"same".to_vec()),
+    );
+
+    let findings = vec![drift_api_1, drift_api_2, missing_worker, match_web];
+    let files = vec![
+        PathBuf::from("compose.yaml"),
+        PathBuf::from("my overrides/compose.override.yaml"),
+    ];
+
+    let cmd = build_remediation_command(&files, Some("custom_proj"), &findings)
+        .expect("remediation command should be present");
+    assert_eq!(
+        cmd,
+        "docker compose -f compose.yaml -f 'my overrides/compose.override.yaml' -p custom_proj up -d --force-recreate api worker"
+    );
+
+    let mut report = InspectionReport::new("custom_proj".into(), "compose.yaml".into(), findings);
+    report.remediation_command = Some(cmd.clone());
+
+    let term = render_terminal_with_color(&report, false);
+    assert!(term.contains(&format!("Recreate: {cmd}")), "{term}");
+
+    let json = render_json(&report).expect("json renders");
+    assert!(json.contains("\"remediation_command\""), "{json}");
+}
+
+#[test]
+fn remediation_command_is_none_without_drift_or_missing() {
+    let matched = evaluate_runtime_result(
+        "proj",
+        "api",
+        "c1",
+        "proj-api-1",
+        "file:./a.json",
+        "/a.json",
+        b"same",
+        RuntimeReadOutcome::Found(b"same".to_vec()),
+    );
+    assert!(build_remediation_command(&[], None, &[matched]).is_none());
 }
