@@ -106,6 +106,10 @@ Exit codes: `0` (no drift/missing), `1` (drift or missing found, or unavailable 
 
 ![stategap inspect json output](assets/Screenshot%202026-12-16%20223857.png)
 
+**Plain-text output (`--no-color`)**
+
+![stategap inspect no-color output](assets/Screenshot%202026-12-17%20131548.png)
+
 **Stopped container (`UNAVAILABLE`)**
 
 ![stategap inspect stopped container](assets/Screenshot%202026-12-16%20224203.png)
